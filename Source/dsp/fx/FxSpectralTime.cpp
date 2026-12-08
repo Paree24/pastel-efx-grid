@@ -157,6 +157,7 @@ class Exciter : public FxImpl
 {
 public:
     void prepare (double s) override { os.prepare (GridEffect::kChunk, 1); osSr = s * 2.0; reset(); }
+    int latencySamples() const override { return os.latency(); }
     void reset() override
     {
         os.reset(); for (auto& b : split) b.reset(); for (auto& b : post) b.reset();

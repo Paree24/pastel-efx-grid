@@ -234,7 +234,7 @@ private:
 
     void buildSlot (int slot);
     void rebuildAll();
-    void writeExtrasToState();
+    void writeExtrasToState (juce::ValueTree state);   // adds EXTRAS + version to `state` (a copy)
     void readExtrasFromState();
 
     std::array<Slot, kSlots> slots;
@@ -284,6 +284,16 @@ private:
     std::atomic<float>* mixRaw[kSlots] {};
 
     juce::AudioBuffer<float> scScratch;
+    // effect swaps crossfade (~10 ms): the instance the audio thread last ran
+    // ("heard") keeps playing on its own last settings while the new one fades
+    // in. Retired instances are only freed once neither pointer names them.
+    std::array<std::atomic<efx::GridEffect*>, kSlots> heard {}, fadeFrom {};
+    std::array<int, kSlots> fadePos {};
+    std::array<bool, kSlots> fading {};
+    juce::AudioBuffer<float> fadeScratch;
+    int fadeLen = 441;
+    bool stillReferenced (const efx::GridEffect*) const;
+    void updateLatency();   // message thread: report the loaded slots' summed latency
     std::atomic<int> stateGen { 0 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (EfxGridProcessor)

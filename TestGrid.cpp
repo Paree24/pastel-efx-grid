@@ -1331,7 +1331,15 @@ int main (int argc, char** argv)
             Run r = defaults (d);
             if (which == 0) r.mix = 0.0f; else r.bypass = true;
             std::vector<float> dry;
-            const auto out = render (fx, r, 40, 10, 512, &dry);
+            auto out = render (fx, r, 40, 10, 512, &dry);
+            // a slot with latency (lookahead, oversampling) delays its dry path by the
+            // same amount, so "dry" means the input `latency` samples ago
+            const size_t lagged = (size_t) (2 * fx.latencySamples());
+            if (lagged > 0 && lagged < out.size())
+            {
+                out.erase (out.begin(), out.begin() + (long) lagged);
+                dry.resize (dry.size() - lagged);
+            }
             if (diffDb (out, dry) > -120.0) { std::printf ("FAIL %2d %-20s %s is not dry\n", id, d.name, which == 0 ? "mix 0" : "bypass"); ++failures; }
         }
     }

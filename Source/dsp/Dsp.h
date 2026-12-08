@@ -915,20 +915,25 @@ struct Oversampler
 {
     std::unique_ptr<juce::dsp::Oversampling<float>> os;
     std::vector<float> scratchL, scratchR;
-    int factorLog2 = 1;
+    int factorLog2 = 1, maxN = 1;
     void prepare (int maxBlock, int log2Factor = 1)
     {
         factorLog2 = log2Factor;
+        maxN = juce::jmax (1, maxBlock);
         os = std::make_unique<juce::dsp::Oversampling<float>> (2, (size_t) log2Factor,
                                                                  juce::dsp::Oversampling<float>::filterHalfBandPolyphaseIIR, true, false);
         os->initProcessing ((size_t) maxBlock);
     }
     void reset() { if (os) os->reset(); }
     int factor() const { return 1 << factorLog2; }
+    int latency() const { return os != nullptr ? (int) std::lround (os->getLatencyInSamples()) : 0; }
     // fn (float& l, float& r) runs once per oversampled sample
     template <typename Fn>
     void process (float* L, float* R, int n, Fn&& fn)
     {
+        // JUCE's stages only assert on oversize blocks (and write past their
+        // buffers in release builds): never hand them more than prepared
+        while (n > maxN) { process (L, R, maxN, fn); L += maxN; R += maxN; n -= maxN; }
         float* chans[2] = { L, R };
         juce::dsp::AudioBlock<float> block (chans, 2, (size_t) n);
         auto up = os->processSamplesUp (block);

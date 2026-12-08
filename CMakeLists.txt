@@ -8,7 +8,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 include(FetchContent)
 
 # Prefer a local JUCE checkout (fast, offline). Override with -DPASTEL_JUCE_DIR=...
-set(PASTEL_JUCE_DIR "/home/paree/ai_experiments/Nanoberg/JUCE" CACHE PATH "Local JUCE source tree (optional)")
+set(PASTEL_JUCE_DIR "/home/paree/ai_experiments/JUCE" CACHE PATH "Local JUCE source tree (optional)")
 if(EXISTS "${PASTEL_JUCE_DIR}/CMakeLists.txt")
     message(STATUS "Using local JUCE at ${PASTEL_JUCE_DIR}")
     FetchContent_Declare(JUCE SOURCE_DIR "${PASTEL_JUCE_DIR}")

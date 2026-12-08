@@ -241,6 +241,9 @@ public:
     virtual void trigger (double /*runBeats*/, double /*phaseBeats*/, double /*bpm*/) {}
     // message-thread hook (~4 Hz) for work that may allocate (e.g. IR rebuilds)
     virtual void idle (const float* /*phys*/, int /*mode*/) {}
+    // fixed delay of the wet output (samples, after prepare()); the slot delays
+    // its dry path to match and the processor reports the sum to the host
+    virtual int latencySamples() const { return 0; }
     // audio-free description for the visualisers, evaluated on the UI thread
     // from physical parameter values and the slot's shape data
     virtual bool transfer (float /*x*/, const float* /*p*/, int /*mode*/, const float* /*data*/, float& /*y*/) const { return false; }
@@ -303,6 +306,10 @@ public:
     void idle();                                       // message thread
 
     int getId() const { return id; }
+    int latencySamples() const { return lat; }   // constant once prepared (bypassed or not)
+    // audio thread: the input this instance last ran with, so it can keep
+    // playing unchanged while a replacement fades in (effect swaps)
+    void frozenInput (SlotInput& in, float* normBuf) const;
     bool gateOpen() const { return gateTo > 0.5f; }   // the sequencer has this slot on (UI light)
     const EffectDef& def() const { return *d; }
     double sampleRate() const { return sr; }
@@ -349,8 +356,23 @@ private:
     double freePpq = 0.0;
     float dryL[kChunk] {}, dryR[kChunk] {};
     float data[kDataSize] {};
+    // set from the message thread; the effect itself only sees the *Snap copies,
+    // taken once per block, so it never mixes two tables / IRs inside a block
     std::atomic<const Wavetable*> table { nullptr };
     std::atomic<const AudioAsset*> asset { nullptr };
+    std::atomic<const Wavetable*> tableSnap { nullptr };
+    std::atomic<const AudioAsset*> assetSnap { nullptr };
+    // latency compensation: the dry path runs through the same delay as the wet one
+    int lat = 0, latPos = 0;
+    std::vector<float> latL, latR;
+    inline void delayDry (float& l, float& r)
+    {
+        const float ol = latL[(size_t) latPos], orr = latR[(size_t) latPos];
+        latL[(size_t) latPos] = l; latR[(size_t) latPos] = r;
+        latPos = latPos + 1 < lat ? latPos + 1 : 0;
+        l = ol; r = orr;
+    }
+    int lastMode = 0;
 
     VizTaps vt;
     std::array<std::atomic<float>, kMaxParams> uiNorm {}, uiPhys {};

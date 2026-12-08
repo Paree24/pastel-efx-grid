@@ -158,8 +158,8 @@ GridEffect::GridEffect (int effectId)
 {
     impl->taps = &vt;
     impl->def = d;
-    impl->tableRef = &table;
-    impl->assetRef = &asset;
+    impl->tableRef = &tableSnap;
+    impl->assetRef = &assetSnap;
     impl->defaultData (data);
     if (d->usesWavetable()) table.store (Wavetable::builtIn().get());
     if (d->viz == VizScope) vt.longScope.assign ((size_t) VizTaps::kLongScope, 0.0f);
@@ -180,7 +180,13 @@ void GridEffect::prepare (double sampleRate, int)
 {
     sr = sampleRate > 0.0 ? sampleRate : 44100.0;
     impl->sr = sr;
+    tableSnap.store (table.load (std::memory_order_acquire), std::memory_order_release);
+    assetSnap.store (asset.load (std::memory_order_acquire), std::memory_order_release);
     impl->prepare (sr);
+    lat = juce::jmax (0, impl->latencySamples());
+    latL.assign ((size_t) juce::jmax (1, lat), 0.0f);
+    latR.assign ((size_t) juce::jmax (1, lat), 0.0f);
+    latPos = 0;
     // ~25 ms parameter glide, evaluated once per sub-block
     smoothCoef = 1.0f - std::exp (-(float) kChunk / (0.025f * (float) sr));
     reset();
@@ -189,6 +195,8 @@ void GridEffect::prepare (double sampleRate, int)
 void GridEffect::reset()
 {
     impl->reset();
+    std::fill (latL.begin(), latL.end(), 0.0f);
+    std::fill (latR.begin(), latR.end(), 0.0f);
     primed = false;
     vt.scopeMid.fill (0.0f); vt.scopeSide.fill (0.0f);
     if (! vt.longScope.empty()) std::fill (vt.longScope.begin(), vt.longScope.end(), 0.0f);
@@ -236,10 +244,17 @@ void GridEffect::process (float* L, float* R, int n, const SlotInput& in)
         if (e.on && callTrigger && e.runBeats > 0.0) impl->trigger (e.runBeats, e.phaseBeats, in.bpm);   // runs and pads, not mode switches
     };
 
-    // fully bypassed: audio passes untouched, the effect sleeps (tails stop)
+    // the table / IR this block runs with (one load: never two inside a block)
+    tableSnap.store (table.load (std::memory_order_acquire), std::memory_order_relaxed);
+    assetSnap.store (asset.load (std::memory_order_acquire), std::memory_order_relaxed);
+    lastMode = in.mode;
+
+    // fully bypassed: audio passes untouched (only delayed by the slot's
+    // latency, which stays constant), the effect sleeps (tails stop)
     if (in.bypass && activeS <= 0.0f)
     {
         for (int i = 0; i < in.numGateEvents; ++i) { gateTo = in.gateEvents[i].on ? 1.0f : 0.0f; gateS = gateFrom = gateTo; gatePos = gateLen = 0; }
+        if (lat > 0) for (int i = 0; i < n; ++i) delayDry (L[i], R[i]);
         freePpq += beatsPerSample * n;
         pushScope (L, R, n, L, R);
         return;
@@ -288,7 +303,12 @@ void GridEffect::process (float* L, float* R, int n, const SlotInput& in)
 
         float* l = L + off;
         float* r = R + off;
-        for (int i = 0; i < m; ++i) { dryL[i] = l[i]; dryR[i] = r[i]; inSq += 0.25f * (l[i] + r[i]) * (l[i] + r[i]); }
+        for (int i = 0; i < m; ++i)
+        {
+            dryL[i] = l[i]; dryR[i] = r[i];
+            inSq += 0.25f * (l[i] + r[i]) * (l[i] + r[i]);
+            if (lat > 0) delayDry (dryL[i], dryR[i]); // dry lines up with the delayed wet
+        }
         // Ring: the sequencer gates the effect's input, so tails ring out
         const bool ring = in.gateRing && gateMoving;
         if (ring) for (int i = 0; i < m; ++i) { l[i] *= gateBuf[i]; r[i] *= gateBuf[i]; }
@@ -351,6 +371,18 @@ void GridEffect::process (float* L, float* R, int n, const SlotInput& in)
     uiBpm.store (in.bpm, std::memory_order_relaxed);
     vt.inLevelDb.store (gainToDb (std::sqrt (inSq / (float) n)), std::memory_order_relaxed);
     pushScope (L, R, n, nullptr, nullptr);
+}
+
+void GridEffect::frozenInput (SlotInput& in, float* normBuf) const
+{
+    for (int k = 0; k < kMaxParams; ++k) normBuf[k] = smoothN[k];
+    in.norm = normBuf;
+    in.macroDepth = nullptr; in.macro = 0.0f;   // smoothN already holds the macro's push
+    in.mix = mixS;
+    in.mode = lastMode;
+    in.bypass = activeS <= 0.0f;
+    in.data = nullptr;                          // keeps its own last shape data
+    in.gateEvents = nullptr; in.numGateEvents = 0;
 }
 
 void GridEffect::pushScope (const float* L, const float* R, int n, const float*, const float*)

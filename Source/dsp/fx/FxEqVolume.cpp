@@ -290,6 +290,7 @@ public:
         bl.assign ((size_t) size, 0.0f); br.assign ((size_t) size, 0.0f); hpAbs.assign ((size_t) size, 0.0f);
         reset();
     }
+    int latencySamples() const override { return lookahead; } // the output runs `lookahead` behind the input
     void reset() override
     {
         std::fill (bl.begin(), bl.end(), 0.0f); std::fill (br.begin(), br.end(), 0.0f); std::fill (hpAbs.begin(), hpAbs.end(), 0.0f);

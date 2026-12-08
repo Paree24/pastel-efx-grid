@@ -87,12 +87,16 @@ void EfxGridProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
     currentSampleRate = sampleRate > 0.0 ? sampleRate : 44100.0;
     currentBlock = juce::jmax (1, samplesPerBlock);
     scScratch.setSize (2, currentBlock);
+    fadeScratch.setSize (2, currentBlock);
+    fadeLen = juce::jmax (1, (int) (0.010 * currentSampleRate));
+    for (int s = 0; s < kSlots; ++s) { heard[(size_t) s] = nullptr; fadeFrom[(size_t) s] = nullptr; fading[(size_t) s] = false; }
     rebuildAll();
 }
 
 void EfxGridProcessor::releaseResources()
 {
     for (auto& s : slots) { s.active.store (nullptr); s.owned.reset(); }
+    for (int s = 0; s < kSlots; ++s) { heard[(size_t) s] = nullptr; fadeFrom[(size_t) s] = nullptr; fading[(size_t) s] = false; }
     retired.clear();
 }
 
@@ -452,11 +456,29 @@ void EfxGridProcessor::buildSlot (int slot)
     slots[(size_t) slot].owned = std::move (nf);
     slots[(size_t) slot].active.store (slots[(size_t) slot].owned.get(), std::memory_order_release);
     if (old != nullptr) retired.push_back ({ std::move (old), juce::Time::getMillisecondCounter() });
+    updateLatency();
 }
 
 void EfxGridProcessor::rebuildAll()
 {
     for (int s = 0; s < kSlots; ++s) buildSlot (s);
+}
+
+void EfxGridProcessor::updateLatency()
+{
+    // Click Remover's lookahead and the oversamplers delay the signal; each slot
+    // delays its dry path to match, so the chain's delay is the plain sum
+    int total = 0;
+    for (auto& s : slots)
+        if (auto* fx = s.owned.get()) total += fx->latencySamples();
+    if (total != getLatencySamples()) setLatencySamples (total);
+}
+
+bool EfxGridProcessor::stillReferenced (const efx::GridEffect* fx) const
+{
+    for (int s = 0; s < kSlots; ++s)
+        if (heard[(size_t) s].load() == fx || fadeFrom[(size_t) s].load() == fx) return true;
+    return false;
 }
 
 void EfxGridProcessor::parameterChanged (const juce::String& id, float)
@@ -480,7 +502,7 @@ void EfxGridProcessor::timerCallback()
 {
     const auto now = juce::Time::getMillisecondCounter();
     retired.erase (std::remove_if (retired.begin(), retired.end(),
-                   [now] (const Retired& r) { return now - r.when > 1000; }), retired.end());
+                   [this, now] (const Retired& r) { return now - r.when > 1000 && ! stillReferenced (r.fx.get()); }), retired.end());
     retiredTables.erase (std::remove_if (retiredTables.begin(), retiredTables.end(),
                          [now] (const RetiredTable& r) { return now - r.when > 2000; }), retiredTables.end());
     retiredAssets.erase (std::remove_if (retiredAssets.begin(), retiredAssets.end(),
@@ -536,9 +558,60 @@ void EfxGridProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
     for (int s = 0; s < kSlots; ++s)
     {
         auto* fx = slots[(size_t) s].active.load (std::memory_order_acquire);
-        if (fx == nullptr) continue;
-        // a rebuild is pending (the knobs already belong to the new effect)
-        if (fx->getId() != getSlotEffectId (s)) continue;
+        auto* was = heard[(size_t) s].load();
+        // a rebuild is pending (the knobs already belong to the new effect): the
+        // old instance plays on with its own last settings until the new one is in
+        if (fx != nullptr && fx->getId() != getSlotEffectId (s))
+        {
+            if (fx == was && ! fading[(size_t) s])
+            {
+                efx::SlotInput fz; float fzNorm[kMaxParams];
+                fx->frozenInput (fz, fzNorm);
+                fz.bpm = bpm; fz.ppq = ppq; fz.playing = true; fz.scL = scL; fz.scR = scR;
+                fx->process (L, R, n, fz);
+            }
+            continue;
+        }
+        // the slot's instance changed (new effect, removed, moved): crossfade
+        // from what was playing to the new one instead of jumping (a click)
+        if (fx != was)
+        {
+            if (! fading[(size_t) s] && n <= fadeScratch.getNumSamples())
+            {
+                fadeFrom[(size_t) s] = was;   // (stored before `heard` changes: see stillReferenced)
+                fadePos[(size_t) s] = 0;
+                fading[(size_t) s] = true;
+            }
+            heard[(size_t) s] = fx;
+        }
+        const bool xf = fading[(size_t) s] && n <= fadeScratch.getNumSamples();
+        if (xf)
+        {
+            // the outgoing sound: the old instance on its frozen settings, or dry
+            auto* oL = fadeScratch.getWritePointer (0);
+            auto* oR = fadeScratch.getWritePointer (1);
+            std::copy (L, L + n, oL); std::copy (R, R + n, oR);
+            if (auto* old = fadeFrom[(size_t) s].load())
+            {
+                efx::SlotInput fz; float fzNorm[kMaxParams];
+                old->frozenInput (fz, fzNorm);
+                fz.bpm = bpm; fz.ppq = ppq; fz.playing = true; fz.scL = scL; fz.scR = scR;
+                old->process (oL, oR, n, fz);
+            }
+        }
+        if (fx == nullptr)
+        {
+            if (xf) // fading out to dry
+                for (int i = 0; i < n; ++i)
+                {
+                    const float t = juce::jmin (1.0f, (float) (fadePos[(size_t) s] + i + 1) / (float) fadeLen);
+                    const float g = 0.5f - 0.5f * std::cos (t * juce::MathConstants<float>::pi);
+                    L[i] = fadeScratch.getSample (0, i) * (1.0f - g) + L[i] * g;
+                    R[i] = fadeScratch.getSample (1, i) * (1.0f - g) + R[i] * g;
+                }
+            if (xf && (fadePos[(size_t) s] += n) >= fadeLen) { fading[(size_t) s] = false; fadeFrom[(size_t) s] = nullptr; }
+            continue;
+        }
 
         float norm[kMaxParams], depth[kMaxParams], data[efx::kDataSize];
         for (int k = 0; k < kMaxParams; ++k)
@@ -563,6 +636,17 @@ void EfxGridProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Mid
         in.gateRing = laneTailA[s].load (std::memory_order_relaxed) == seq::Ring && slotHasTail (s);
         in.gateFadeMs = seqFadeMs.load (std::memory_order_relaxed);
         fx->process (L, R, n, in);
+        if (xf)
+        {
+            for (int i = 0; i < n; ++i)
+            {
+                const float t = juce::jmin (1.0f, (float) (fadePos[(size_t) s] + i + 1) / (float) fadeLen);
+                const float g = 0.5f - 0.5f * std::cos (t * juce::MathConstants<float>::pi);
+                L[i] = fadeScratch.getSample (0, i) * (1.0f - g) + L[i] * g;
+                R[i] = fadeScratch.getSample (1, i) * (1.0f - g) + R[i] * g;
+            }
+            if ((fadePos[(size_t) s] += n) >= fadeLen) { fading[(size_t) s] = false; fadeFrom[(size_t) s] = nullptr; }
+        }
     }
 }
 
@@ -585,9 +669,8 @@ namespace
     }
 }
 
-void EfxGridProcessor::writeExtrasToState()
+void EfxGridProcessor::writeExtrasToState (juce::ValueTree state)
 {
-    auto state = apvts.state;
     state.setProperty ("version", kStateVersion, nullptr);
     state.removeChild (state.getChildWithName ("EXTRAS"), nullptr);
     juce::ValueTree extras ("EXTRAS");
@@ -819,9 +902,12 @@ void EfxGridProcessor::getStateInformation (juce::MemoryBlock& destData)
 
 std::unique_ptr<juce::XmlElement> EfxGridProcessor::presetXml()
 {
-    writeExtrasToState();
-    apvts.state.setProperty ("presetName", presetName, nullptr);
-    return apvts.copyState().createXml();
+    // built on a copy: hosts may save from a non-message thread (autosave),
+    // and mutating apvts.state there raced the message thread's edits
+    auto state = apvts.copyState();
+    writeExtrasToState (state);
+    state.setProperty ("presetName", presetName, nullptr);
+    return state.createXml();
 }
 
 void EfxGridProcessor::setStateInformation (const void* data, int sizeInBytes)

@@ -94,7 +94,7 @@ C++17 compiler.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-      -DPASTEL_JUCE_DIR=/home/paree/ai_experiments/Nanoberg/JUCE
+      -DPASTEL_JUCE_DIR=/home/paree/ai_experiments/JUCE
 cmake --build build
 ```
 
@@ -197,10 +197,21 @@ freed memory. Parameters glide over ~25 ms (processed in 32-sample sub-blocks).
 
 ### Latency
 
-The plugin reports zero latency. Most effects add none. The exceptions are
-inherent to the algorithm and are not compensated:
+Most effects add none. Those with a fixed delay report it, and the plugin
+reports the sum of the loaded slots to the host (updated when the chain
+changes), so the host compensates:
+
+- *Click Remover*: its lookahead, ~9 ms + 4 samples;
+- the oversampled *Drive* effects, *Clipper* and *Harmonic Exciter*: 1–2 samples.
+
+A slot with latency delays its dry path by the same amount, so partial mix
+doesn't comb, and keeps the delay while bypassed, so toggling it never shifts
+timing. These lag by an amount that depends on the input and are not
+compensated:
 
 - PSOLA effects (*Pitch Correction*, *Harmonizer*, *Formant Shifter*) lag by
   about two pitch periods (~5–25 ms);
-- *Pitch Shifter* lags by about its *Window*;
-- the oversampled *Drive* effects lag by 1–2 samples.
+- *Pitch Shifter* lags by about its *Window*.
+
+Swapping a slot's effect crossfades (~10 ms) from the old instance, which plays
+on with its last settings, to the new one.

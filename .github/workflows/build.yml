@@ -17,7 +17,7 @@ jobs:
             label: Linux
             vst3: build/PastelEfxGrid_artefacts/Release/VST3/Pastel EFX Grid.vst3
             standalone: build/PastelEfxGrid_artefacts/Release/Standalone/Pastel EFX Grid
-          - os: macos-14
+          - os: macos-15
             label: macOS
             vst3: build/PastelEfxGrid_artefacts/Release/VST3/Pastel EFX Grid.vst3
             standalone: build/PastelEfxGrid_artefacts/Release/Standalone/Pastel EFX Grid.app

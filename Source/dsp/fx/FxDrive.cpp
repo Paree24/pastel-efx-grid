@@ -16,6 +16,7 @@ class DriveBase : public FxImpl
 public:
     void prepare (double s) override { os.prepare (GridEffect::kChunk, osLog2); osSr = s * os.factor(); reset(); }
     void reset() override { os.reset(); dcL.reset(); dcR.reset(); resetState(); }
+    int latencySamples() const override { return os.latency(); }
     virtual void resetState() {}
 protected:
     Oversampler os;
@@ -360,6 +361,8 @@ class Clipper : public FxImpl
 public:
     void prepare (double) override { os2.prepare (GridEffect::kChunk, 1); os4.prepare (GridEffect::kChunk, 2); reset(); }
     void reset() override { os2.reset(); os4.reset(); }
+    // reported as the 4x path's (the 2x one is within a sample of it)
+    int latencySamples() const override { return juce::jmax (os2.latency(), os4.latency()); }
     static float clip (float x, float ceil, float knee)
     {
         const float a = std::abs (x), k0 = ceil * (1.0f - 0.5f * knee);
